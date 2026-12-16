@@ -1,0 +1,41 @@
+workflows:
+  ios-sonic-gen-ps3:
+    name: Build Sonic Generations PS3 iOS
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+    cache:
+      cache_paths:
+        - $HOME/Library/Caches/Homebrew
+        - build/deps-ios
+    scripts:
+      - name: Install Build Dependencies
+        script: |
+          brew install cmake ninja llvm
+
+      - name: Configure & Build (Optimized Release)
+        script: |
+          cmake -B build-ios -G Ninja \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_FLAGS="-O3 -flto=thin" \
+            -DCMAKE_CXX_FLAGS="-O3 -flto=thin"
+          
+          cmake --build build-ios --parallel $(sysctl -n hw.ncpu)
+
+      - name: Package IPA & Store in Zip
+        script: |
+          mkdir -p Payload output
+          # Copies the built .app bundle from your CMake output folder
+          find build-ios -name "*.app" -maxdepth 3 -exec cp -r {} Payload/ \;
+          
+          # Fast-pack the IPA and store inside a .zip without wasting CPU re-compressing
+          zip -1 -r output/SonicGenerationsPS3.ipa Payload
+          cd output
+          zip -0 SonicGenerationsPS3-IPA.zip SonicGenerationsPS3.ipa
+
+    artifacts:
+      - output/SonicGenerationsPS3-IPA.zip
