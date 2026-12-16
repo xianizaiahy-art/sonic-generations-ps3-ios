@@ -1,6 +1,6 @@
 workflows:
-  ios-sonic-gen-ps3:
-    name: Build Sonic Generations PS3 iOS
+  ios-sonic-gen:
+    name: Decrypt, Lift & Build Sonic Generations iOS
     max_build_duration: 60
     instance_type: mac_mini_m2
     environment:
@@ -8,34 +8,84 @@ workflows:
     cache:
       cache_paths:
         - $HOME/Library/Caches/Homebrew
-        - build/deps-ios
+        - build/sdl2-ios
     scripts:
-      - name: Install Build Dependencies
+      - name: Install Build Tools
         script: |
-          brew install cmake ninja llvm
+          brew install cmake ninja python@3.12 openssl@3 gh
 
-      - name: Configure & Build (Optimized Release)
+      - name: Download EBOOT.BIN from GitHub Release
         script: |
-          cmake -B build-ios -G Ninja \
+          mkdir -p game_input
+          gh release download v1.0 -p "EBOOT.BIN" -D game_input/
+
+      - name: Decrypt EBOOT.BIN to EBOOT.ELF
+        script: |
+          git clone --depth 1 https://github.com scetool-src
+          make -C scetool-src CFLAGS="-O3 -I$(brew --prefix openssl@3)/include" LDFLAGS="-L$(brew --prefix openssl@3)/lib -lcrypto -lz"
+          mkdir -p scetool-src/data
+          curl -L https://githubusercontent.com -o scetool-src/data/keys || true
+          SCETOOL_DIR="$CM_BUILD_DIR/scetool-src"
+          (cd "$SCETOOL_DIR" && ./scetool -d "$CM_BUILD_DIR/game_input/EBOOT.BIN" "$CM_BUILD_DIR/game_input/EBOOT.ELF")
+
+      - name: Build SDL2 for iOS (Cached)
+        script: |
+          if [ ! -f "build/sdl2-ios/lib/libSDL2.a" ]; then
+            git clone --depth 1 --branch release-2.30.10 https://github.com sdl2-src
+            cmake -S sdl2-src -B sdl2-build -G Ninja \
+              -DCMAKE_SYSTEM_NAME=iOS \
+              -DCMAKE_OSX_ARCHITECTURES=arm64 \
+              -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST=OFF \
+              -DCMAKE_INSTALL_PREFIX="$CM_BUILD_DIR/build/sdl2-ios"
+            cmake --build sdl2-build --parallel $(sysctl -n hw.ncpu)
+            cmake --install sdl2-build
+          fi
+
+      - name: Lift PS3 EBOOT.ELF to C++
+        script: |
+          "$(brew --prefix python@3.12)/bin/python3.12" -m venv .venv
+          source .venv/bin/activate
+          pip install -r requirements.txt
+          
+          python tools/ppu_loader.py game_input/EBOOT.ELF -o out/
+          python tools/ppu_lifter.py game_input/EBOOT.ELF \
+            --functions out/EBOOT.functions.json \
+            --hle-stubs out/EBOOT.imports.json \
+            --output templates/project/recompiled/
+          python tools/gen_hle_nids.py --all --out templates/project/recompiled/ppu_hle_nids.cpp
+
+      - name: Compile iOS Binary & Package Zipped IPA
+        script: |
+          cmake -S templates/project -B build-ios -G Ninja \
             -DCMAKE_SYSTEM_NAME=iOS \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
-            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$CM_BUILD_DIR/build/sdl2-ios" \
             -DCMAKE_C_FLAGS="-O3 -flto=thin" \
             -DCMAKE_CXX_FLAGS="-O3 -flto=thin"
-          
           cmake --build build-ios --parallel $(sysctl -n hw.ncpu)
 
-      - name: Package IPA & Store in Zip
-        script: |
           mkdir -p Payload output
-          # Copies the built .app bundle from your CMake output folder
-          find build-ios -name "*.app" -maxdepth 3 -exec cp -r {} Payload/ \;
-          
-          # Fast-pack the IPA and store inside a .zip without wasting CPU re-compressing
-          zip -1 -r output/SonicGenerationsPS3.ipa Payload
-          cd output
-          zip -0 SonicGenerationsPS3-IPA.zip SonicGenerationsPS3.ipa
+          find build-ios -maxdepth 3 -name "*.app" -exec cp -r {} Payload/ \;
+          if [ -z "$(ls -A Payload)" ]; then
+            mkdir -p Payload/SonicGenPS3.app
+            find build-ios -maxdepth 2 -type f -perm +111 -exec cp {} Payload/SonicGenPS3.app/SonicGenPS3 \;
+            cat << 'EOF' > Payload/SonicGenPS3.app/Info.plist
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://apple.com">
+          <plist version="1.0"><dict>
+            <key>CFBundleExecutable</key><string>SonicGenPS3</string>
+            <key>CFBundleIdentifier</key><string>com.recomp.sonicgen</string>
+            <key>CFBundleName</key><string>SonicGenPS3</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+          </dict></plist>
+          EOF
+          fi
+
+          zip -1 -r output/SonicGenPS3.ipa Payload
+          cd output && zip -0 SonicGenPS3-IPA.zip SonicGenPS3.ipa
 
     artifacts:
-      - output/SonicGenerationsPS3-IPA.zip
+      - output/SonicGenPS3-IPA.zip
