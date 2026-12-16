@@ -5,6 +5,8 @@ workflows:
     instance_type: mac_mini_m2
     environment:
       xcode: latest
+      groups:
+        - default
     cache:
       cache_paths:
         - $HOME/Library/Caches/Homebrew
@@ -17,7 +19,7 @@ workflows:
       - name: Download EBOOT.BIN from GitHub Release
         script: |
           mkdir -p game_input
-          gh release download v1.0 -p "EBOOT.BIN" -D game_input/
+          gh release download v1.0 --repo xianizaiahy-art/sonic-generations-ps3-ios -p "EBOOT.BIN" -D game_input/
 
       - name: Decrypt EBOOT.BIN to EBOOT.ELF
         script: |
