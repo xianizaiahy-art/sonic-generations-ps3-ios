@@ -14,24 +14,31 @@ workflows:
     scripts:
       - name: Install Build Tools
         script: |
+          set -e
           brew install cmake ninja python@3.12 openssl@3 gh
 
       - name: Download EBOOT.BIN from GitHub Release
         script: |
+          set -e
           mkdir -p game_input
           gh release download v1.0 --repo xianizaiahy-art/sonic-generations-ps3-ios -p "EBOOT.BIN" -D game_input/
 
       - name: Decrypt EBOOT.BIN to EBOOT.ELF
         script: |
+          set -e
           gh repo clone naehrwert/scetool scetool-src -- --depth 1
           make -C scetool-src CFLAGS="-O3 -I$(brew --prefix openssl@3)/include" LDFLAGS="-L$(brew --prefix openssl@3)/lib -lcrypto -lz"
           mkdir -p scetool-src/data
-          gh api repos/RikuKH3/ps3-keys/contents/keys -H "Accept: application/vnd.github.raw" > scetool-src/data/keys
+          for f in keys ldr_curves vsh_curves; do
+            gh api "repos/RikuKH3/ps3-keys/contents/$f" -H "Accept: application/vnd.github.raw" > "scetool-src/data/$f"
+          done
           SCETOOL_DIR="$CM_BUILD_DIR/scetool-src"
           (cd "$SCETOOL_DIR" && ./scetool -d "$CM_BUILD_DIR/game_input/EBOOT.BIN" "$CM_BUILD_DIR/game_input/EBOOT.ELF")
+          ls -lh "$CM_BUILD_DIR/game_input/EBOOT.ELF"
 
       - name: Build SDL2 for iOS (Cached)
         script: |
+          set -e
           if [ ! -f "build/sdl2-ios/lib/libSDL2.a" ]; then
             gh repo clone libsdl-org/SDL sdl2-src -- --depth 1 --branch release-2.30.10
             cmake -S sdl2-src -B sdl2-build -G Xcode \
@@ -49,6 +56,7 @@ workflows:
 
       - name: Lift PS3 EBOOT.ELF to C++
         script: |
+          set -e
           "$(brew --prefix python@3.12)/bin/python3.12" -m venv .venv
           source .venv/bin/activate
           pip install -r requirements.txt
@@ -62,6 +70,7 @@ workflows:
 
       - name: Compile iOS Binary & Package Zipped IPA
         script: |
+          set -e
           cmake -S templates/project -B build-ios -G Xcode \
             -DCMAKE_SYSTEM_NAME=iOS \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
