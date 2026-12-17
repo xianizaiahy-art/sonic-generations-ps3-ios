@@ -26,10 +26,16 @@ workflows:
       - name: Decrypt EBOOT.BIN to EBOOT.ELF
         script: |
           set -e
-          gh repo clone Sorvigolova/scetool scetool-src -- --depth 1
-          make -C scetool-src CFLAGS="-O3 -I$(brew --prefix openssl@3)/include" LDFLAGS="-L$(brew --prefix openssl@3)/lib -lcrypto -lz"
-          SCETOOL_DIR="$CM_BUILD_DIR/scetool-src"
-          (cd "$SCETOOL_DIR" && ./scetool -d "$CM_BUILD_DIR/game_input/EBOOT.BIN" "$CM_BUILD_DIR/game_input/EBOOT.ELF")
+          gh repo clone spacemanspiff/oscetool oscetool-src -- --depth 1
+          make -C oscetool-src CC=clang CFLAGS="-O3 -I$(brew --prefix openssl@3)/include" LDFLAGS="-L$(brew --prefix openssl@3)/lib -lz"
+          mkdir -p oscetool-src/data
+          for f in keys ldr_curves vsh_curves; do
+            REPO=$(gh search code "filename:$f ldr_curves" --json repository -q '.[0].repository.fullName' 2>/dev/null || gh search code "filename:$f" --json repository -q '.[0].repository.fullName')
+            FILE_PATH=$(gh search code "filename:$f repo:$REPO" --json path -q '.[0].path')
+            gh api "repos/$REPO/contents/$FILE_PATH" -H "Accept: application/vnd.github.raw" > "oscetool-src/data/$f"
+          done
+          OSCETOOL_DIR="$CM_BUILD_DIR/oscetool-src"
+          (cd "$OSCETOOL_DIR" && ./oscetool -d "$CM_BUILD_DIR/game_input/EBOOT.BIN" "$CM_BUILD_DIR/game_input/EBOOT.ELF")
           ls -lh "$CM_BUILD_DIR/game_input/EBOOT.ELF"
 
       - name: Build SDL2 for iOS (Cached)
