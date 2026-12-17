@@ -40,7 +40,7 @@ workflows:
               app_keys[int(m.group(1), 16)] = (bytes.fromhex(m.group(2)), bytes.fromhex(m.group(3)))
 
           data = open("game_input/EBOOT.BIN", "rb").read()
-          magic, ver, flags, hdr_type, meta_off, hdr_len, file_size = struct.unpack(">IIHHIQQ", data[:36])
+          magic, ver, flags, hdr_type, meta_off, hdr_len, file_size = struct.unpack(">IIHHIQQ", data[:32])
           assert magic == 0x53434500
           erk, riv = app_keys[flags]
 
