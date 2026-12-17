@@ -39,14 +39,13 @@ workflows:
           for m in re.finditer(r'sk_APP_arr\.emplace_back\([^,]+,[^,]+,\s*0x([0-9a-fA-F]+)\s*,\s*KEY_APP\s*,\s*"([0-9a-fA-F]+)"\s*,\s*"([0-9a-fA-F]+)"', src):
               rev = int(m.group(1), 16)
               app_keys[rev] = (bytes.fromhex(m.group(2)), bytes.fromhex(m.group(3)))
-          print("Loaded APP key revisions:", len(app_keys))
 
           data = open("game_input/EBOOT.BIN", "rb").read()
-          magic, ver, flags, hdr_type, meta_off, hdr_len = struct.unpack(">IIHHQQ", data[:28])
+          magic, ver, flags, hdr_type, meta_off, hdr_len, file_size = struct.unpack(">IIHHIQQ", data[:32])
           assert magic == 0x53434500, f"Not a SELF file: {hex(magic)}"
           erk, riv = app_keys[flags]
 
-          # Decrypt metadata info + metadata header + section keys
+          # Decrypt metadata info (64B) + metadata header + section keys
           meta_info = AES.new(erk, AES.MODE_CBC, riv).decrypt(data[meta_off:meta_off+64])
           m_key, m_iv = meta_info[:16], meta_info[32:48]
           meta_hdr = AES.new(m_key, AES.MODE_CTR, nonce=b"", initial_value=m_iv).decrypt(data[meta_off+64:hdr_len])
@@ -54,7 +53,7 @@ workflows:
           sec_entries = [struct.unpack(">QQIIIII", meta_hdr[32 + i*48 : 32 + (i+1)*48]) for i in range(sec_num)]
           keys_blob = meta_hdr[32 + sec_num*48 : 32 + sec_num*48 + key_num*16]
 
-          # Parse SELF extended header & embedded ELF header + program headers
+          # Parse SELF extended header (offset 32..80) & embedded ELF header + program headers
           _, app_info_off, elf_off, phdr_off, shdr_off, sec_info_off = struct.unpack(">QQQQQQ", data[32:80])
           elf_hdr = bytearray(data[elf_off : elf_off + 64])
           e_phnum = struct.unpack(">H", elf_hdr[56:58])[0]
