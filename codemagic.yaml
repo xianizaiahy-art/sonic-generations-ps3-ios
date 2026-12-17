@@ -26,12 +26,8 @@ workflows:
       - name: Decrypt EBOOT.BIN to EBOOT.ELF
         script: |
           set -e
-          gh repo clone naehrwert/scetool scetool-src -- --depth 1
+          gh repo clone Sorvigolova/scetool scetool-src -- --depth 1
           make -C scetool-src CFLAGS="-O3 -I$(brew --prefix openssl@3)/include" LDFLAGS="-L$(brew --prefix openssl@3)/lib -lcrypto -lz"
-          mkdir -p scetool-src/data
-          for f in keys ldr_curves vsh_curves; do
-            gh api "repos/RikuKH3/ps3-keys/contents/$f" -H "Accept: application/vnd.github.raw" > "scetool-src/data/$f"
-          done
           SCETOOL_DIR="$CM_BUILD_DIR/scetool-src"
           (cd "$SCETOOL_DIR" && ./scetool -d "$CM_BUILD_DIR/game_input/EBOOT.BIN" "$CM_BUILD_DIR/game_input/EBOOT.ELF")
           ls -lh "$CM_BUILD_DIR/game_input/EBOOT.ELF"
@@ -80,7 +76,7 @@ workflows:
             -DCMAKE_C_FLAGS="-O3 -flto=thin" \
             -DCMAKE_CXX_FLAGS="-O3 -flto=thin" \
             -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
-            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_REQUIRED=NO \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED=NO \
             -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY=""
           cmake --build build-ios --config Release --parallel $(sysctl -n hw.ncpu) -- -sdk iphoneos
 
