@@ -23,17 +23,17 @@ workflows:
 
       - name: Decrypt EBOOT.BIN to EBOOT.ELF
         script: |
-          git clone --depth 1 https://github.com scetool-src
+          gh repo clone naehrwert/scetool scetool-src -- --depth 1
           make -C scetool-src CFLAGS="-O3 -I$(brew --prefix openssl@3)/include" LDFLAGS="-L$(brew --prefix openssl@3)/lib -lcrypto -lz"
           mkdir -p scetool-src/data
-          curl -L https://githubusercontent.com -o scetool-src/data/keys || true
+          gh api repos/RikuKH3/ps3-keys/contents/keys -H "Accept: application/vnd.github.raw" > scetool-src/data/keys
           SCETOOL_DIR="$CM_BUILD_DIR/scetool-src"
           (cd "$SCETOOL_DIR" && ./scetool -d "$CM_BUILD_DIR/game_input/EBOOT.BIN" "$CM_BUILD_DIR/game_input/EBOOT.ELF")
 
       - name: Build SDL2 for iOS (Cached)
         script: |
           if [ ! -f "build/sdl2-ios/lib/libSDL2.a" ]; then
-            git clone --depth 1 --branch release-2.30.10 https://github.com sdl2-src
+            gh repo clone libsdl-org/SDL sdl2-src -- --depth 1 --branch release-2.30.10
             cmake -S sdl2-src -B sdl2-build -G Ninja \
               -DCMAKE_SYSTEM_NAME=iOS \
               -DCMAKE_OSX_ARCHITECTURES=arm64 \
