@@ -66,20 +66,22 @@ workflows:
             -DCMAKE_SYSTEM_NAME=iOS \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+            -DPS3RECOMP_DIR="$CM_BUILD_DIR" \
             -DCMAKE_PREFIX_PATH="$CM_BUILD_DIR/build/sdl2-ios" \
             -DCMAKE_C_FLAGS="-O3 -flto=thin" \
             -DCMAKE_CXX_FLAGS="-O3 -flto=thin" \
             -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
-            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED=NO \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_REQUIRED=NO \
             -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY=""
           cmake --build build-ios --config Release --parallel $(sysctl -n hw.ncpu) -- -sdk iphoneos
 
-          mkdir -p Payload output
-          find build-ios -maxdepth 4 -name "*.app" -exec cp -r {} Payload/ \;
-          if [ -z "$(ls -A Payload)" ]; then
-            mkdir -p Payload/SonicGenPS3.app
-            find build-ios -maxdepth 4 -type f -perm +111 ! -name "*.dylib" ! -name "*.a" -exec cp {} Payload/SonicGenPS3.app/SonicGenPS3 \;
-            cat << 'EOF' > Payload/SonicGenPS3.app/Info.plist
+          mkdir -p Payload/SonicGenPS3.app output
+          BIN_PATH=$(find build-ios -path "*/CMakeFiles/*" -prune -o -type f -perm +111 ! -name "*.dylib" ! -name "*.a" -print | head -n 1)
+          echo "Found binary: $BIN_PATH"
+          ls -lh "$BIN_PATH"
+          cp "$BIN_PATH" Payload/SonicGenPS3.app/SonicGenPS3
+
+          cat << 'EOF' > Payload/SonicGenPS3.app/Info.plist
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://apple.com">
           <plist version="1.0"><dict>
@@ -89,7 +91,6 @@ workflows:
             <key>CFBundlePackageType</key><string>APPL</string>
           </dict></plist>
           EOF
-          fi
 
           zip -1 -r output/SonicGenPS3.ipa Payload
           cd output && zip -0 SonicGenPS3-IPA.zip SonicGenPS3.ipa
