@@ -42,7 +42,7 @@ workflows:
           print("Loaded APP key revisions:", len(app_keys))
 
           data = open("game_input/EBOOT.BIN", "rb").read()
-          magic, ver, flags, hdr_type, meta_off, hdr_len, file_size = struct.unpack(">IIHHQQQ", data[:40])
+          magic, ver, flags, hdr_type, meta_off, hdr_len = struct.unpack(">IIHHQQ", data[:28])
           assert magic == 0x53434500, f"Not a SELF file: {hex(magic)}"
           erk, riv = app_keys[flags]
 
@@ -54,16 +54,16 @@ workflows:
           sec_entries = [struct.unpack(">QQIIIII", meta_hdr[32 + i*48 : 32 + (i+1)*48]) for i in range(sec_num)]
           keys_blob = meta_hdr[32 + sec_num*48 : 32 + sec_num*48 + key_num*16]
 
-          # Parse embedded ELF header & program headers
-          elf_off, phdr_off, shdr_off, sec_info_off = struct.unpack(">QQQQ", data[48:80])
+          # Parse SELF extended header & embedded ELF header + program headers
+          _, app_info_off, elf_off, phdr_off, shdr_off, sec_info_off = struct.unpack(">QQQQQQ", data[32:80])
           elf_hdr = bytearray(data[elf_off : elf_off + 64])
           e_phnum = struct.unpack(">H", elf_hdr[56:58])[0]
-          elf_hdr[60:62] = b"\x00\x00"  # Clear section header count so loader uses clean PT_LOAD segments
+          elf_hdr[60:62] = b"\x00\x00"
           elf_hdr[62:64] = b"\x00\x00"
 
-          out_size = elf_off + 64 + e_phnum * 56
+          out_size = 64 + e_phnum * 56
           for idx, (s_off, s_size, s_type, s_comp, s_enc, k_idx, iv_idx) in enumerate(sec_entries):
-              if s_type == 2:
+              if s_type == 2 and idx < e_phnum:
                   p_off, p_vaddr, p_paddr, p_filesz, p_memsz = struct.unpack(">QQQQQ", data[phdr_off + idx*56 + 8 : phdr_off + idx*56 + 48])
                   out_size = max(out_size, p_off + p_filesz)
 
@@ -72,7 +72,7 @@ workflows:
           out[64 : 64 + e_phnum*56] = data[phdr_off : phdr_off + e_phnum*56]
 
           for idx, (s_off, s_size, s_type, s_comp, s_enc, k_idx, iv_idx) in enumerate(sec_entries):
-              if s_type != 2: continue
+              if s_type != 2 or idx >= e_phnum: continue
               chunk = data[s_off : s_off + s_size]
               if s_enc == 3:
                   s_key = keys_blob[k_idx*16 : (k_idx+1)*16]
