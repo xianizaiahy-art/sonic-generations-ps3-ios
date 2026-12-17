@@ -29,10 +29,12 @@ workflows:
           gh repo clone spacemanspiff/oscetool oscetool-src -- --depth 1
           make -C oscetool-src CC=clang CFLAGS="-O3 -I$(brew --prefix openssl@3)/include" LDFLAGS="-L$(brew --prefix openssl@3)/lib -lz"
           mkdir -p oscetool-src/data
+          # Locate any public GitHub repo containing scetool's ldr_curves & keys via gh api search
+          ITEM=$(gh api -X GET search/code -f q="filename:ldr_curves" --jq '.items[0] | "\(.repository.full_name)|\(.path)"')
+          REPO="${ITEM%%|*}"
+          DIR=$(dirname "${ITEM#*|}")
           for f in keys ldr_curves vsh_curves; do
-            REPO=$(gh search code "filename:$f ldr_curves" --json repository -q '.[0].repository.fullName' 2>/dev/null || gh search code "filename:$f" --json repository -q '.[0].repository.fullName')
-            FILE_PATH=$(gh search code "filename:$f repo:$REPO" --json path -q '.[0].path')
-            gh api "repos/$REPO/contents/$FILE_PATH" -H "Accept: application/vnd.github.raw" > "oscetool-src/data/$f"
+            gh api "repos/$REPO/contents/$DIR/$f" -H "Accept: application/vnd.github.raw" > "oscetool-src/data/$f"
           done
           OSCETOOL_DIR="$CM_BUILD_DIR/oscetool-src"
           (cd "$OSCETOOL_DIR" && ./oscetool -d "$CM_BUILD_DIR/game_input/EBOOT.BIN" "$CM_BUILD_DIR/game_input/EBOOT.ELF")
