@@ -15,7 +15,7 @@ workflows:
       - name: Install Build Tools
         script: |
           set -e
-          brew install cmake ninja python@3.12 openssl@3 gh
+          brew install cmake ninja python@3.12 gh
 
       - name: Download EBOOT.BIN from GitHub Release
         script: |
@@ -26,37 +26,67 @@ workflows:
       - name: Decrypt EBOOT.BIN to EBOOT.ELF
         script: |
           set -e
-          gh repo clone spacemanspiff/oscetool oscetool-src -- --depth 1
-          make -C oscetool-src CC=clang CFLAGS="-O3 -I$(brew --prefix openssl@3)/include" LDFLAGS="-L$(brew --prefix openssl@3)/lib -lz"
-          mkdir -p oscetool-src/data
-
-          # Fetch RPCS3's public key_vault.cpp and generate oscetool's keys, ldr_curves, and vsh_curves
+          "$(brew --prefix python@3.12)/bin/python3.12" -m venv .venv
+          source .venv/bin/activate
+          pip install pycryptodome
           gh api repos/RPCS3/rpcs3/contents/rpcs3/Crypto/key_vault.cpp -H "Accept: application/vnd.github.raw" > key_vault.cpp
-          python3 - << 'PY'
-          import re
+          python - << 'PY'
+          import re, struct, zlib
+          from Crypto.Cipher import AES
+
           src = open("key_vault.cpp", "r", encoding="utf-8", errors="ignore").read()
+          app_keys = {}
+          for m in re.finditer(r'sk_APP_arr\.emplace_back\([^,]+,[^,]+,\s*0x([0-9a-fA-F]+)\s*,\s*KEY_APP\s*,\s*"([0-9a-fA-F]+)"\s*,\s*"([0-9a-fA-F]+)"', src):
+              rev = int(m.group(1), 16)
+              app_keys[rev] = (bytes.fromhex(m.group(2)), bytes.fromhex(m.group(3)))
+          print("Loaded APP key revisions:", len(app_keys))
 
-          def get_bytes(name):
-              m = re.search(rf'\b{name}\b[^=]*=\s*\{{([^;]+)\}};', src, re.S)
-              if not m: return b""
-              return bytes(int(x, 16) for x in re.findall(r'0x([0-9a-fA-F]{2})', m.group(1)))
+          data = open("game_input/EBOOT.BIN", "rb").read()
+          magic, ver, flags, hdr_type, meta_off, hdr_len, file_size = struct.unpack(">IIHHQQQ", data[:40])
+          assert magic == 0x53434500, f"Not a SELF file: {hex(magic)}"
+          erk, riv = app_keys[flags]
 
-          ldr = get_bytes("SCE_LDR_CURVES") or get_bytes("ldr_curves")
-          vsh = get_bytes("SCE_VSH_CURVES") or get_bytes("vsh_curves")
-          open("oscetool-src/data/ldr_curves", "wb").write(ldr[:7744])
-          open("oscetool-src/data/vsh_curves", "wb").write(vsh[:360])
+          # Decrypt metadata info + metadata header + section keys
+          meta_info = AES.new(erk, AES.MODE_CBC, riv).decrypt(data[meta_off:meta_off+64])
+          m_key, m_iv = meta_info[:16], meta_info[32:48]
+          meta_hdr = AES.new(m_key, AES.MODE_CTR, nonce=b"", initial_value=m_iv).decrypt(data[meta_off+64:hdr_len])
+          _, sec_num, key_num = struct.unpack(">QII", meta_hdr[:16])
+          sec_entries = [struct.unpack(">QQIIIII", meta_hdr[32 + i*48 : 32 + (i+1)*48]) for i in range(sec_num)]
+          keys_blob = meta_hdr[32 + sec_num*48 : 32 + sec_num*48 + key_num*16]
 
-          # Parse APP keysets from key_vault.cpp into scetool keys format
-          entries = re.findall(r'\{\s*0x([0-9a-fA-F]+)\s*,\s*\{\s*([^}]+)\}\s*,\s*\{\s*([^}]+)\}\s*,\s*\{\s*([^}]+)\}\s*,\s*\{\s*([^}]+)\}\s*,\s*0x([0-9a-fA-F]+)', src)
-          with open("oscetool-src/data/keys", "w") as kf:
-              for idx, (rev, erk, riv, pub, priv, ctype) in enumerate(entries):
-                  to_hex = lambda s: "".join(f"{int(x,16):02X}" for x in re.findall(r'0x([0-9a-fA-F]{2})', s))
-                  kf.write(f"[app_{idx}]\ntype=SELF\nrevision={int(rev,16):02X}\nversion=0001000000000000\nself_type=APP\nerk={to_hex(erk)}\nriv={to_hex(riv)}\npub={to_hex(pub)}\npriv={to_hex(priv)}\nctype={int(ctype,16):02X}\n\n")
-          print("Generated keys:", len(entries), "ldr_curves:", len(ldr[:7744]), "vsh_curves:", len(vsh[:360]))
+          # Parse embedded ELF header & program headers
+          elf_off, phdr_off, shdr_off, sec_info_off = struct.unpack(">QQQQ", data[48:80])
+          elf_hdr = bytearray(data[elf_off : elf_off + 64])
+          e_phnum = struct.unpack(">H", elf_hdr[56:58])[0]
+          elf_hdr[60:62] = b"\x00\x00"  # Clear section header count so loader uses clean PT_LOAD segments
+          elf_hdr[62:64] = b"\x00\x00"
+
+          out_size = elf_off + 64 + e_phnum * 56
+          for idx, (s_off, s_size, s_type, s_comp, s_enc, k_idx, iv_idx) in enumerate(sec_entries):
+              if s_type == 2:
+                  p_off, p_vaddr, p_paddr, p_filesz, p_memsz = struct.unpack(">QQQQQ", data[phdr_off + idx*56 + 8 : phdr_off + idx*56 + 48])
+                  out_size = max(out_size, p_off + p_filesz)
+
+          out = bytearray(out_size)
+          out[:64] = elf_hdr
+          out[64 : 64 + e_phnum*56] = data[phdr_off : phdr_off + e_phnum*56]
+
+          for idx, (s_off, s_size, s_type, s_comp, s_enc, k_idx, iv_idx) in enumerate(sec_entries):
+              if s_type != 2: continue
+              chunk = data[s_off : s_off + s_size]
+              if s_enc == 3:
+                  s_key = keys_blob[k_idx*16 : (k_idx+1)*16]
+                  s_iv = keys_blob[iv_idx*16 : (iv_idx+1)*16]
+                  chunk = AES.new(s_key, AES.MODE_CTR, nonce=b"", initial_value=s_iv).decrypt(chunk)
+              if s_comp == 2:
+                  chunk = zlib.decompress(chunk)
+              p_off = struct.unpack(">Q", data[phdr_off + idx*56 + 8 : phdr_off + idx*56 + 16])[0]
+              out[p_off : p_off + len(chunk)] = chunk
+
+          assert out[:4] == b"\x7fELF", "Decryption failed: invalid ELF magic"
+          open("game_input/EBOOT.ELF", "wb").write(out)
+          print("Successfully decrypted EBOOT.ELF:", len(out), "bytes")
           PY
-
-          OSCETOOL_DIR="$CM_BUILD_DIR/oscetool-src"
-          (cd "$OSCETOOL_DIR" && ./oscetool -d "$CM_BUILD_DIR/game_input/EBOOT.BIN" "$CM_BUILD_DIR/game_input/EBOOT.ELF")
           ls -lh "$CM_BUILD_DIR/game_input/EBOOT.ELF"
 
       - name: Build SDL2 for iOS (Cached)
@@ -80,7 +110,6 @@ workflows:
       - name: Lift PS3 EBOOT.ELF to C++
         script: |
           set -e
-          "$(brew --prefix python@3.12)/bin/python3.12" -m venv .venv
           source .venv/bin/activate
           pip install -r requirements.txt
           
