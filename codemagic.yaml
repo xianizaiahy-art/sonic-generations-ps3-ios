@@ -29,13 +29,32 @@ workflows:
           gh repo clone spacemanspiff/oscetool oscetool-src -- --depth 1
           make -C oscetool-src CC=clang CFLAGS="-O3 -I$(brew --prefix openssl@3)/include" LDFLAGS="-L$(brew --prefix openssl@3)/lib -lz"
           mkdir -p oscetool-src/data
-          # Locate any public GitHub repo containing scetool's ldr_curves & keys via gh api search
-          ITEM=$(gh api -X GET search/code -f q="filename:ldr_curves" --jq '.items[0] | "\(.repository.full_name)|\(.path)"')
-          REPO="${ITEM%%|*}"
-          DIR=$(dirname "${ITEM#*|}")
-          for f in keys ldr_curves vsh_curves; do
-            gh api "repos/$REPO/contents/$DIR/$f" -H "Accept: application/vnd.github.raw" > "oscetool-src/data/$f"
-          done
+
+          # Fetch RPCS3's public key_vault.cpp and generate oscetool's keys, ldr_curves, and vsh_curves
+          gh api repos/RPCS3/rpcs3/contents/rpcs3/Crypto/key_vault.cpp -H "Accept: application/vnd.github.raw" > key_vault.cpp
+          python3 - << 'PY'
+          import re
+          src = open("key_vault.cpp", "r", encoding="utf-8", errors="ignore").read()
+
+          def get_bytes(name):
+              m = re.search(rf'\b{name}\b[^=]*=\s*\{{([^;]+)\}};', src, re.S)
+              if not m: return b""
+              return bytes(int(x, 16) for x in re.findall(r'0x([0-9a-fA-F]{2})', m.group(1)))
+
+          ldr = get_bytes("SCE_LDR_CURVES") or get_bytes("ldr_curves")
+          vsh = get_bytes("SCE_VSH_CURVES") or get_bytes("vsh_curves")
+          open("oscetool-src/data/ldr_curves", "wb").write(ldr[:7744])
+          open("oscetool-src/data/vsh_curves", "wb").write(vsh[:360])
+
+          # Parse APP keysets from key_vault.cpp into scetool keys format
+          entries = re.findall(r'\{\s*0x([0-9a-fA-F]+)\s*,\s*\{\s*([^}]+)\}\s*,\s*\{\s*([^}]+)\}\s*,\s*\{\s*([^}]+)\}\s*,\s*\{\s*([^}]+)\}\s*,\s*0x([0-9a-fA-F]+)', src)
+          with open("oscetool-src/data/keys", "w") as kf:
+              for idx, (rev, erk, riv, pub, priv, ctype) in enumerate(entries):
+                  to_hex = lambda s: "".join(f"{int(x,16):02X}" for x in re.findall(r'0x([0-9a-fA-F]{2})', s))
+                  kf.write(f"[app_{idx}]\ntype=SELF\nrevision={int(rev,16):02X}\nversion=0001000000000000\nself_type=APP\nerk={to_hex(erk)}\nriv={to_hex(riv)}\npub={to_hex(pub)}\npriv={to_hex(priv)}\nctype={int(ctype,16):02X}\n\n")
+          print("Generated keys:", len(entries), "ldr_curves:", len(ldr[:7744]), "vsh_curves:", len(vsh[:360]))
+          PY
+
           OSCETOOL_DIR="$CM_BUILD_DIR/oscetool-src"
           (cd "$OSCETOOL_DIR" && ./oscetool -d "$CM_BUILD_DIR/game_input/EBOOT.BIN" "$CM_BUILD_DIR/game_input/EBOOT.ELF")
           ls -lh "$CM_BUILD_DIR/game_input/EBOOT.ELF"
